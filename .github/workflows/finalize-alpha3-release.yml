@@ -1,0 +1,80 @@
+name: Finalize BUGO Alpha 3 public release
+on:
+  push:
+    branches: ['release/alpha3-publish']
+    paths: ['.github/workflows/finalize-alpha3-release.yml']
+permissions:
+  contents: write
+concurrency:
+  group: bugo-alpha3-publication
+  cancel-in-progress: false
+jobs:
+  finalize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v2.0.0-alpha.3
+      RELEASE_ID: '461622902'
+      ZIP_NAME: alpha3-official-candidate-not-published.zip
+      ZIP_SHA: 165ed0156a87c7907ea93c166f63fa5612f638022aa416c321321490ed736a97
+    steps:
+      - name: Confirm release and download the exact approved transfer package
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > release.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == true' release.json
+          gh release download "$TAG" --pattern "$ZIP_NAME"
+          printf '%s  %s\n' "$ZIP_SHA" "$ZIP_NAME" | sha256sum -c -
+      - name: Extract and independently verify the four approved files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import zipfile, pathlib, hashlib, json, os
+          expected = {
+            'Bugo-Setup-2.0.0-alpha.3.exe': (114960478, 'c44d78e3a31d7756669221d00a2ca651d0fbecae989fb661139fabf6359e1c28'),
+            'Bugo-Setup-2.0.0-alpha.3.exe.blockmap': (122101, '0e39f90dd8e35b10966c04f1964a02bdaa16d6a35ee92bf28cb4023345d10251'),
+            'alpha.yml': (361, 'ee34e8af6c222aaf964cd7c2a61647fb7dbeabe3b718a26670f44518753e034d'),
+            'latest.yml': (361, 'ee34e8af6c222aaf964cd7c2a61647fb7dbeabe3b718a26670f44518753e034d'),
+          }
+          dest = pathlib.Path('verified')
+          dest.mkdir()
+          with zipfile.ZipFile(os.environ['ZIP_NAME']) as z:
+              assert sorted(z.namelist()) == sorted(expected), 'Unexpected archive inventory'
+              for name, (size, sha) in expected.items():
+                  assert z.getinfo(name).file_size == size, name
+                  data = z.read(name)
+                  assert hashlib.sha256(data).hexdigest() == sha, name
+                  (dest / name).write_bytes(data)
+                  print('Verified:', name, size, sha)
+          pathlib.Path('expected.json').write_text(json.dumps(expected))
+          PY
+      - name: Upload installer and blockmap before exposing update manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in Bugo-Setup-2.0.0-alpha.3.exe Bugo-Setup-2.0.0-alpha.3.exe.blockmap alpha.yml latest.yml; do
+            gh api "repos/$GH_REPO/releases/$RELEASE_ID" > current.json
+            hash=$(jq -r --arg n "$name" '.[$n][1]' expected.json)
+            size=$(jq -r --arg n "$name" '.[$n][0]' expected.json)
+            count=$(jq --arg n "$name" '[.assets[] | select(.name == $n)] | length' current.json)
+            if [ "$count" = 0 ]; then
+              gh release upload "$TAG" "verified/$name"
+            fi
+            gh api "repos/$GH_REPO/releases/$RELEASE_ID" | jq -e --arg n "$name" --arg d "sha256:$hash" --argjson s "$size" '[.assets[] | select(.name == $n and .digest == $d and .size == $s and .state == "uploaded")] | length == 1'
+            echo "Public release asset verified: $name"
+          done
+      - name: Verify anonymous download URLs and retain the approved transfer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public-check
+          for name in Bugo-Setup-2.0.0-alpha.3.exe Bugo-Setup-2.0.0-alpha.3.exe.blockmap alpha.yml latest.yml; do
+            curl --fail --silent --show-error --location --retry 3 "https://github.com/$GH_REPO/releases/download/$TAG/$name" -o "public-check/$name"
+            cmp "verified/$name" "public-check/$name"
+            echo "Anonymous download verified: $name"
+          done
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[].name]}'
