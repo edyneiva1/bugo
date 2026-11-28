@@ -1,0 +1,43 @@
+name: Prepare BUGO Alpha 3 release draft
+on:
+  push:
+    branches: ['release/alpha3-publish']
+    paths: ['.github/workflows/prepare-alpha3-release.yml']
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Prepare unpublished Alpha 3 release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v2.0.0-alpha.3
+          if gh release view "$tag" --json isDraft --jq .isDraft > existing.txt 2>/dev/null; then
+            test "$(cat existing.txt)" = true
+          else
+            cat > notes.md <<'EOF'
+          # BUGO 2.0.0 — Alpha 3
+
+          Versão gratuita de testes para Windows x64.
+
+          - Melhorias no motor de execução de jogos e na captura e liberação do mouse.
+          - Atualizador Alpha com verificação SHA-512 dos instaladores.
+          - Compatibilidade com a instalação Alpha 2 e preservação dos dados nos testes automatizados.
+          - Instalador sem assinatura comercial, como nas versões Alpha anteriores. O Windows pode apresentar um aviso de segurança.
+
+          Esta versão permanece experimental. Os testes em computador físico continuam necessários.
+
+          Em caso de problema, faça backup do perfil BUGO antes de reinstalar a Alpha 2 original. Não desinstale nem apague seus dados.
+
+          **BUGO — Nossa plataforma, nossos jogos.**
+          EOF
+            gh release create "$tag" --draft --prerelease --target 819b410595c3c300fb6185f6af242600f8beb69c --title 'BUGO 2.0.0 — Alpha 3' --notes-file notes.md
+          fi
+          gh release view "$tag" --json url,isDraft,tagName,isPrerelease
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
